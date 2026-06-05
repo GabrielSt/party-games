@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { DuvidoTeam, DuvidoTheme, DuvidoPhase, DuvidoRound } from '../types/duvido';
+import { saveUsedTheme } from '../utils/usedTopics';
 
 const TEAM_COLORS = [
   '#b347ff', '#4dd9ff', '#ff4dbe', '#4dff91', '#ffd94d', '#ff6b4d',
@@ -60,6 +61,9 @@ interface DuvidoStore {
 
   /** Begin a round: pop theme from queue, set to preparing phase. */
   beginRound: () => void;
+
+  /** Replace the current theme in-place (used by Regenerar button). */
+  replaceCurrentTheme: (theme: DuvidoTheme) => void;
 
   // Auction
   setBid: (n: number) => void;
@@ -163,6 +167,8 @@ export const useDuvidoStore = create<DuvidoStore>((set, get) => ({
     });
   },
 
+  replaceCurrentTheme: (theme) => set({ currentTheme: theme }),
+
   setBid: (n) => set({ currentBid: Math.max(1, n) }),
   increaseBid: () => set((s) => ({ currentBid: s.currentBid + 1 })),
   decreaseBid: () => set((s) => ({ currentBid: Math.max(1, s.currentBid - 1) })),
@@ -177,6 +183,8 @@ export const useDuvidoStore = create<DuvidoStore>((set, get) => ({
       teams, currentRound, currentTheme, currentBid,
       activeBidTeamId, doubtTeamId,
     } = get();
+
+    if (currentTheme) saveUsedTheme(currentTheme.categoria);
 
     // Winner: if success → bidding team wins; if fail → doubting team wins
     const winnerId = success

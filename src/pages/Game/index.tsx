@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useGameStore } from '../../store/gameStore';
-import { generateAllQuestions } from '../../services/groq';
+import { generateAllQuestions, generateSingleQuestion } from '../../services/groq';
+import { getUsedQuestions } from '../../utils/usedTopics';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
@@ -21,6 +22,7 @@ export default function Game() {
     setPhase,
     setQuestionsQueue,
     revealCurrentQuestion,
+    replaceCurrentQuestion,
     awardPoint,
     skipRound,
     nextRound,
@@ -30,6 +32,8 @@ export default function Game() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showCountdown, setShowCountdown] = useState(false);
   const [countdown, setCountdown] = useState(3);
+  const [regenerating, setRegenerating] = useState(false);
+  const [regenError, setRegenError] = useState<string | null>(null);
 
   // Redirect guards
   useEffect(() => {
@@ -44,7 +48,7 @@ export default function Game() {
 
     setLoadingQuestions(true);
     setLoadError(null);
-    generateAllQuestions(categories, totalRounds)
+    generateAllQuestions(categories, totalRounds, getUsedQuestions())
       .then((qs) => {
         setQuestionsQueue(qs);
         setLoadingQuestions(false);
@@ -55,10 +59,12 @@ export default function Game() {
       });
   }, [currentRound, categories, totalRounds, setQuestionsQueue]);
 
-  // Reset reveal state on new round
+  // Reset reveal + regen state on new round
   useEffect(() => {
     setShowCountdown(false);
     setCountdown(3);
+    setRegenerating(false);
+    setRegenError(null);
   }, [currentRound]);
 
   const handleReveal = () => {
@@ -74,6 +80,21 @@ export default function Game() {
         setPhase('revealing');
       }
     }, 1000);
+  };
+
+  const handleRegenerate = async () => {
+    setRegenerating(true);
+    setRegenError(null);
+    try {
+      const used = getUsedQuestions();
+      if (currentQuestion) used.push(currentQuestion.pergunta);
+      const q = await generateSingleQuestion(categories, used);
+      replaceCurrentQuestion(q);
+    } catch (err) {
+      setRegenError(err instanceof Error ? err.message : 'Erro ao gerar nova pergunta.');
+    } finally {
+      setRegenerating(false);
+    }
   };
 
   const sortedPlayers = [...players].sort((a, b) => b.score - a.score);
@@ -209,6 +230,28 @@ export default function Game() {
                 </Button>
               )}
             </Card>
+
+            {/* Regenerate button */}
+            {!showCountdown && (
+              <div className="text-center">
+                {regenError && (
+                  <p className="text-red-400 text-xs mb-2">{regenError}</p>
+                )}
+                <button
+                  onClick={handleRegenerate}
+                  disabled={regenerating}
+                  className="inline-flex items-center gap-1.5 text-white/35 hover:text-white/60 text-sm transition-colors disabled:opacity-40"
+                >
+                  {regenerating ? (
+                    <svg className="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+                    </svg>
+                  ) : '🔄'}
+                  {regenerating ? 'Gerando nova pergunta...' : 'Pergunta muito estranha? Gerar outra'}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

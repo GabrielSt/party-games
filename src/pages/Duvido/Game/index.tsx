@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDuvidoStore } from '../../../store/duvidoStore';
-import { generateDuvidoThemes } from '../../../services/groq';
+import { generateDuvidoThemes, generateSingleTheme } from '../../../services/groq';
+import { getUsedThemes } from '../../../utils/usedTopics';
 import { Button } from '../../../components/ui/Button';
 import { Card } from '../../../components/ui/Card';
 import { ProgressBar } from '../../../components/ui/ProgressBar';
@@ -22,7 +23,7 @@ export default function DuvidoGame() {
     teams, totalRounds, categories,
     phase, currentRound, currentTheme, currentBid,
     activeBidTeamId, doubtTeamId, challengeSuccess, rounds,
-    setThemesQueue, beginRound, increaseBid, decreaseBid,
+    setThemesQueue, beginRound, replaceCurrentTheme, increaseBid, decreaseBid,
     setActiveBidTeam, startChallenge, resolveChallenge, nextRound, setPhase,
     getReadingTeam, getReaderName, getSpeakerName,
   } = store;
@@ -35,6 +36,8 @@ export default function DuvidoGame() {
   const [timeLeft, setTimeLeft] = useState(60);
   const [timerRunning, setTimerRunning] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [regenerating, setRegenerating] = useState(false);
+  const [regenError, setRegenError] = useState<string | null>(null);
 
   // ── redirect guards ──────────────────────────────────────────────────
   useEffect(() => {
@@ -46,7 +49,7 @@ export default function DuvidoGame() {
   useEffect(() => {
     if (phase !== 'loading') return;
     if (useDuvidoStore.getState().themesQueue.length > 0) return;
-    generateDuvidoThemes(categories, totalRounds)
+    generateDuvidoThemes(categories, totalRounds, getUsedThemes())
       .then((themes) => { setThemesQueue(themes); beginRound(); })
       .catch((err) => setLoadError(err instanceof Error ? err.message : 'Erro ao gerar temas.'));
   }, [phase, categories, totalRounds, setThemesQueue, beginRound]);
@@ -56,7 +59,25 @@ export default function DuvidoGame() {
     setThemeRevealed(false);
     setSelectingDoubt(false);
     setPendingDoubtTeamId(null);
+    setRegenerating(false);
+    setRegenError(null);
   }, [currentRound]);
+
+  const handleRegenerate = async () => {
+    setRegenerating(true);
+    setRegenError(null);
+    setThemeRevealed(false); // hide again until new theme is revealed
+    try {
+      const used = getUsedThemes();
+      if (currentTheme) used.push(currentTheme.categoria);
+      const theme = await generateSingleTheme(categories, used);
+      replaceCurrentTheme(theme);
+    } catch (err) {
+      setRegenError(err instanceof Error ? err.message : 'Erro ao gerar novo tema.');
+    } finally {
+      setRegenerating(false);
+    }
+  };
 
   // ── timer ─────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -235,14 +256,34 @@ export default function DuvidoGame() {
               </Card>
             )}
 
+            {/* Regenerate button — visible when theme is revealed (before starting auction) */}
+            {themeRevealed && (
+              <div className="text-center">
+                {regenError && <p className="text-red-400 text-xs mb-1">{regenError}</p>}
+                <button
+                  onClick={handleRegenerate}
+                  disabled={regenerating}
+                  className="inline-flex items-center gap-1.5 text-white/35 hover:text-white/60 text-sm transition-colors disabled:opacity-40"
+                >
+                  {regenerating ? (
+                    <svg className="w-3.5 h-3.5 animate-spin" viewBox="0 0 24 24" fill="none">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+                    </svg>
+                  ) : '🔄'}
+                  {regenerating ? 'Gerando novo tema...' : 'Tema repetido ou estranho? Gerar outro'}
+                </button>
+              </div>
+            )}
+
             <Button
               size="lg"
               className="w-full mt-auto"
-              disabled={!themeRevealed}
+              disabled={!themeRevealed || regenerating}
               onClick={() => setPhase('auction')}
-              style={themeRevealed ? { background: 'linear-gradient(135deg, #4dd9ff, #4d6fff)' } : {}}
+              style={themeRevealed && !regenerating ? { background: 'linear-gradient(135deg, #4dd9ff, #4d6fff)' } : {}}
             >
-              {themeRevealed ? '🎯 Iniciar Leilão' : 'Revele o tema primeiro'}
+              {regenerating ? 'Aguarde...' : themeRevealed ? '🎯 Iniciar Leilão' : 'Revele o tema primeiro'}
             </Button>
           </div>
         )}
@@ -253,12 +294,25 @@ export default function DuvidoGame() {
         {phase === 'auction' && currentTheme && (
           <div className="flex flex-col gap-4 flex-1">
 
-            {/* Compact theme */}
+            {/* Compact theme + regenerate */}
             <div className="flex items-center gap-3 px-4 py-3 rounded-xl" style={{ backgroundColor: '#4dd9ff0d', border: '1px solid #4dd9ff25' }}>
               <div className="flex-1 min-w-0">
                 <p className="text-white font-bold text-sm truncate">{currentTheme.categoria}</p>
                 <p className="text-white/40 text-xs italic truncate">💡 {currentTheme.dica}</p>
               </div>
+              <button
+                onClick={handleRegenerate}
+                disabled={regenerating}
+                title="Gerar novo tema"
+                className="flex-shrink-0 text-white/30 hover:text-cyan-300 transition-colors disabled:opacity-40 text-lg"
+              >
+                {regenerating ? (
+                  <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+                  </svg>
+                ) : '🔄'}
+              </button>
             </div>
 
             {/* Bid counter */}

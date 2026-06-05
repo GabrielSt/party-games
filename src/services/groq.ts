@@ -6,39 +6,57 @@ const API_KEY = import.meta.env.VITE_GROQ_API_KEY as string;
 
 const groq = new Groq({ apiKey: API_KEY, dangerouslyAllowBrowser: true });
 
-// ─────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+//  Shared helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+function avoidLine(used: string[]): string {
+  if (used.length === 0) return '';
+  const sample = used.slice(-30).join(' / ');
+  return `\nTemas/perguntas a EVITAR (já foram jogados): ${sample}\n`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 //  PALPITE
-// ─────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
 
-function buildPalpitePrompt(categories: string[], totalRounds: number): string {
+function palpiteCategories(categories: string[]): string {
   const isGeral = categories.includes('Geral') || categories.length === 0;
-  const categoryLine = isGeral
-    ? 'Varie livremente entre temas: animais, esportes, gastronomia, história, ciência, geografia, música, cinema, tecnologia, natureza, etc.'
-    : `Distribua as perguntas entre estas categorias (sem repetir a mesma): ${categories.join(', ')}.`;
+  if (isGeral) {
+    return `Varie entre temas do cotidiano que a maioria das pessoas conhece:
+    esportes populares (futebol, natação, vôlei, F1), animais conhecidos, recordes geográficos
+    (maior, menor, mais alto, mais longo), comidas e bebidas, curiosidades do corpo humano,
+    história geral acessível, cultura pop (filmes, músicas, séries conhecidas), tecnologia do dia a dia.
+    O público é brasileiro jogando em português — inclua temas internacionais conhecidos, mas
+    também temas nacionais. EVITE: termos médicos obscuros, física quântica, personagens
+    históricos desconhecidos, espécies animais raríssimas, ou qualquer assunto de nicho acadêmico.`;
+  }
+  return `Distribua entre estas categorias (sem repetir): ${categories.join(', ')}.`;
+}
 
+function buildPalpitePrompt(categories: string[], count: number, used: string[]): string {
   return `
-Você é um criador de perguntas para um jogo de grupo chamado "Palpite".
-Os jogadores devem adivinhar um número. Quem chegar mais perto ganha o ponto.
-
-Gere exatamente ${totalRounds} perguntas únicas e variadas.
-${categoryLine}
+Você é um criador de perguntas para o jogo de grupo "Palpite".
+Os jogadores devem adivinhar um número. Quem chegar mais perto ganha.
+${avoidLine(used)}
+Gere exatamente ${count} pergunta${count > 1 ? 's' : ''} numérica${count > 1 ? 's' : ''} única${count > 1 ? 's' : ''}.
+${palpiteCategories(categories)}
 
 Regras obrigatórias:
 - Cada pergunta deve ter um tema completamente diferente das outras
-- Escreva 2 a 3 frases de contexto curioso e interessante
-- A pergunta deve ter UMA resposta numérica exata, factual e verificável
-- Prefira respostas surpreendentes ou contra-intuitivas
+- Escreva 2–3 frases de contexto curioso e acessível (sem jargão técnico)
+- A resposta deve ser um número real, factual e verificável
+- Prefira respostas que sejam surpreendentes ("nossa, não sabia!") mas plausíveis
 - Não repita temas, animais, países ou assuntos entre as perguntas
-- Idioma: Português brasileiro
 
-Responda SOMENTE com este JSON válido (sem markdown):
+Responda SOMENTE com JSON válido (sem markdown):
 {
   "perguntas": [
     {
       "contexto": "texto do contexto",
       "pergunta": "texto da pergunta?",
       "resposta": 42,
-      "unidade": "unidade (ex: metros, anos, kg, etc)"
+      "unidade": "unidade (ex: metros, anos, kg, países, etc)"
     }
   ]
 }
@@ -47,24 +65,22 @@ Responda SOMENTE com este JSON válido (sem markdown):
 
 export async function generateAllQuestions(
   categories: string[],
-  totalRounds: number
+  totalRounds: number,
+  usedQuestions: string[] = []
 ): Promise<Question[]> {
   if (!API_KEY) throw new Error('VITE_GROQ_API_KEY não configurada no .env.local');
 
   const completion = await groq.chat.completions.create({
     model: 'meta-llama/llama-4-scout-17b-16e-instruct',
-    messages: [{ role: 'user', content: buildPalpitePrompt(categories, totalRounds) }],
-    temperature: 1.1,
+    messages: [{ role: 'user', content: buildPalpitePrompt(categories, totalRounds, usedQuestions) }],
+    temperature: 1.0,
     max_tokens: 2048,
     response_format: { type: 'json_object' },
   });
 
-  const text = completion.choices[0]?.message?.content ?? '';
-  const parsed = JSON.parse(text) as { perguntas: Question[] };
-
-  if (!Array.isArray(parsed.perguntas) || parsed.perguntas.length === 0) {
+  const parsed = JSON.parse(completion.choices[0]?.message?.content ?? '') as { perguntas: Question[] };
+  if (!Array.isArray(parsed.perguntas) || parsed.perguntas.length === 0)
     throw new Error('Resposta da IA em formato inválido');
-  }
 
   return parsed.perguntas.slice(0, totalRounds).map((q) => ({
     contexto: String(q.contexto),
@@ -74,39 +90,70 @@ export async function generateAllQuestions(
   }));
 }
 
-// ─────────────────────────────────────────────────────────
+/** Generate a single replacement question (used by the "Regenerar" button). */
+export async function generateSingleQuestion(
+  categories: string[],
+  usedQuestions: string[] = []
+): Promise<Question> {
+  if (!API_KEY) throw new Error('VITE_GROQ_API_KEY não configurada no .env.local');
+
+  const completion = await groq.chat.completions.create({
+    model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    messages: [{ role: 'user', content: buildPalpitePrompt(categories, 1, usedQuestions) }],
+    temperature: 1.1,
+    max_tokens: 512,
+    response_format: { type: 'json_object' },
+  });
+
+  const parsed = JSON.parse(completion.choices[0]?.message?.content ?? '') as { perguntas: Question[] };
+  if (!Array.isArray(parsed.perguntas) || parsed.perguntas.length === 0)
+    throw new Error('Resposta da IA em formato inválido');
+
+  const q = parsed.perguntas[0];
+  return {
+    contexto: String(q.contexto),
+    pergunta: String(q.pergunta),
+    resposta: Number(q.resposta),
+    unidade: String(q.unidade),
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 //  DUVIDO
-// ─────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
 
-function buildDuvidoPrompt(categories: string[], totalRounds: number): string {
+function duvidoCategories(categories: string[]): string {
   const isGeral = categories.includes('Geral') || categories.length === 0;
-  const categoryLine = isGeral
-    ? 'Varie livremente: países, frutas, animais, esportes, jogadores, personagens, capitais, comidas, filmes, bandas, marcas, cores, profissões, etc.'
-    : `Use estas categorias: ${categories.join(', ')}.`;
+  if (isGeral) {
+    return `Varie livremente: países, frutas, animais, esportes, jogadores,
+    personagens de filmes/séries/games conhecidos, capitais, comidas, tipos de algo
+    (tipos de queijo, de macarrão, de dança, etc.), profissões, cores, marcas famosas, etc.`;
+  }
+  return `Use estas categorias: ${categories.join(', ')}.`;
+}
 
+function buildDuvidoPrompt(categories: string[], count: number, used: string[]): string {
   return `
 Você é um criador de temas para o jogo de grupo "Duvido".
-
-Regras do jogo: uma dupla faz um leilão ("meu parceiro fala X itens em 1 minuto"). Se for desafiada, ao final mostramos uma lista de respostas válidas para os jogadores validarem.
-
-Gere exatamente ${totalRounds} temas únicos, cada um com respostas válidas.
-${categoryLine}
+Uma dupla lança um leilão ("meu parceiro fala X itens em 1 minuto"). Os temas precisam ter muitas respostas.
+${avoidLine(used)}
+Gere exatamente ${count} tema${count > 1 ? 's' : ''} único${count > 1 ? 's' : ''} com respostas válidas.
+${duvidoCategories(categories)}
 
 Regras obrigatórias:
-- Cada tema deve ser uma categoria completamente diferente das outras (não repita assuntos)
-- O tema deve ter entre 15 e 50 respostas possíveis conhecidas pelo público geral
-- Forneça exatamente 25 respostas válidas por tema (as mais conhecidas, em português)
-- A dica deve ser um lembrete de como pensar para achar as respostas, sem revelar nenhuma
-- Não repita temas ou categorias similares entre as rodadas
-- Idioma: Português brasileiro
+- Cada tema deve ser uma categoria completamente diferente das outras
+- O tema deve ter entre 15 e 50 respostas conhecidas pelo público geral
+- Forneça exatamente 25 respostas válidas (as mais conhecidas, em português)
+- A dica deve ajudar a pensar sem revelar respostas
+- Não repita temas ou categorias similares
 
-Responda SOMENTE com este JSON válido (sem markdown, sem texto extra):
+Responda SOMENTE com JSON válido (sem markdown):
 {
   "temas": [
     {
       "categoria": "nome da categoria",
       "dica": "dica breve para quem vai falar",
-      "respostas": ["Resposta1", "Resposta2", "Resposta3", ...]
+      "respostas": ["Resposta1", "Resposta2", ...]
     }
   ]
 }
@@ -115,31 +162,53 @@ Responda SOMENTE com este JSON válido (sem markdown, sem texto extra):
 
 export async function generateDuvidoThemes(
   categories: string[],
-  totalRounds: number
+  totalRounds: number,
+  usedThemes: string[] = []
 ): Promise<DuvidoTheme[]> {
   if (!API_KEY) throw new Error('VITE_GROQ_API_KEY não configurada no .env.local');
 
   const completion = await groq.chat.completions.create({
     model: 'meta-llama/llama-4-scout-17b-16e-instruct',
-    messages: [{ role: 'user', content: buildDuvidoPrompt(categories, totalRounds) }],
+    messages: [{ role: 'user', content: buildDuvidoPrompt(categories, totalRounds, usedThemes) }],
     temperature: 1.0,
     max_tokens: 4096,
     response_format: { type: 'json_object' },
   });
 
-  const text = completion.choices[0]?.message?.content ?? '';
-  const parsed = JSON.parse(text) as { temas: DuvidoTheme[] };
-
-  if (!Array.isArray(parsed.temas) || parsed.temas.length === 0) {
+  const parsed = JSON.parse(completion.choices[0]?.message?.content ?? '') as { temas: DuvidoTheme[] };
+  if (!Array.isArray(parsed.temas) || parsed.temas.length === 0)
     throw new Error('Resposta da IA em formato inválido');
-  }
 
   return parsed.temas.slice(0, totalRounds).map((t) => ({
     categoria: String(t.categoria),
     dica: String(t.dica),
-    respostas: Array.isArray(t.respostas)
-      ? t.respostas.slice(0, 25).map(String)
-      : [],
+    respostas: Array.isArray(t.respostas) ? t.respostas.slice(0, 25).map(String) : [],
   }));
 }
 
+/** Generate a single replacement theme (used by the "Regenerar" button). */
+export async function generateSingleTheme(
+  categories: string[],
+  usedThemes: string[] = []
+): Promise<DuvidoTheme> {
+  if (!API_KEY) throw new Error('VITE_GROQ_API_KEY não configurada no .env.local');
+
+  const completion = await groq.chat.completions.create({
+    model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    messages: [{ role: 'user', content: buildDuvidoPrompt(categories, 1, usedThemes) }],
+    temperature: 1.1,
+    max_tokens: 1024,
+    response_format: { type: 'json_object' },
+  });
+
+  const parsed = JSON.parse(completion.choices[0]?.message?.content ?? '') as { temas: DuvidoTheme[] };
+  if (!Array.isArray(parsed.temas) || parsed.temas.length === 0)
+    throw new Error('Resposta da IA em formato inválido');
+
+  const t = parsed.temas[0];
+  return {
+    categoria: String(t.categoria),
+    dica: String(t.dica),
+    respostas: Array.isArray(t.respostas) ? t.respostas.slice(0, 25).map(String) : [],
+  };
+}

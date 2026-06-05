@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { Player, Round, Question, GamePhase } from '../types/game';
+import { saveUsedQuestion } from '../utils/usedTopics';
 
 const PLAYER_COLORS = [
   '#b347ff', '#4dd9ff', '#ff4dbe', '#4dff91',
@@ -7,12 +8,9 @@ const PLAYER_COLORS = [
 ];
 
 interface GameStore {
-  // Config
   players: Player[];
   totalRounds: number;
   categories: string[];
-
-  // State
   phase: GamePhase;
   currentRound: number;
   rounds: Round[];
@@ -20,16 +18,15 @@ interface GameStore {
   currentCategory: string;
   questionsQueue: Question[];
 
-  // Actions
   addPlayer: (name: string) => void;
   removePlayer: (id: string) => void;
   setTotalRounds: (n: number) => void;
   setCategories: (cats: string[]) => void;
-
   startGame: () => void;
   setPhase: (phase: GamePhase) => void;
   setQuestionsQueue: (questions: Question[]) => void;
   revealCurrentQuestion: () => void;
+  replaceCurrentQuestion: (q: Question) => void;
   awardPoint: (playerId: string) => void;
   skipRound: () => void;
   nextRound: () => void;
@@ -92,21 +89,18 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   setQuestionsQueue: (questions) => set({ questionsQueue: questions }),
 
-  // Pop first question from queue and set as current
   revealCurrentQuestion: () => {
     const { questionsQueue, currentCategory } = get();
     if (questionsQueue.length === 0) return;
     const [next, ...rest] = questionsQueue;
-    set({
-      currentQuestion: next,
-      questionsQueue: rest,
-      currentCategory,
-      phase: 'guessing',
-    });
+    set({ currentQuestion: next, questionsQueue: rest, currentCategory, phase: 'guessing' });
   },
+
+  replaceCurrentQuestion: (q) => set({ currentQuestion: q, phase: 'guessing' }),
 
   awardPoint: (playerId) => {
     const { players, currentRound, rounds, currentQuestion, currentCategory } = get();
+    if (currentQuestion) saveUsedQuestion(currentQuestion.pergunta);
     set({
       players: players.map((p) =>
         p.id === playerId ? { ...p, score: p.score + 1 } : p
@@ -121,6 +115,7 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   skipRound: () => {
     const { currentRound, rounds, currentQuestion, currentCategory } = get();
+    if (currentQuestion) saveUsedQuestion(currentQuestion.pergunta);
     set({
       rounds: [
         ...rounds,
